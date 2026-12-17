@@ -1,5 +1,10 @@
 # Retro Digital Car Gauge Cluster (ESP32-S3 + GNSS)
 
+
+<p align="center">
+    <img src="assets/icon.jfif" alt="Live Gauges" width="50%">
+</p>
+
 A modern, high-refresh-rate digital instrument cluster housed in a classic round form factor, designed to interface safely with vintage coil-ignition petrol or mechanical diesel engines alongside `10Hz` GPS speed, persistent odometer/service tracking, metal radiator coolant monitoring, full vehicle/trailer lighting telltales, and BLE mobile telemetry.
 
 ---
