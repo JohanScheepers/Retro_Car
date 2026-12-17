@@ -247,7 +247,7 @@ class WalkAroundTestTab extends StatelessWidget {
 }
 
 // ============================================================================
-// TAB 3: VEHICLE SENDER PROFILE & SERVICE INTERVAL SETUP
+// TAB 3: VEHICLE SENDER PROFILE & CUSTOM 3-POINT CALIBRATION
 // ============================================================================
 class CalibrationSettingsTab extends StatefulWidget {
   const CalibrationSettingsTab({super.key});
@@ -259,30 +259,143 @@ class CalibrationSettingsTab extends StatefulWidget {
 class _CalibrationSettingsTabState extends State<CalibrationSettingsTab> {
   final ble = BleManager.instance;
   final _odoController = TextEditingController();
+
+  // Custom 3-Point Controllers (Fuel, Coolant, Oil)
+  final _fuelEmptyCtrl = TextEditingController(text: '240');
+  final _fuelMidCtrl   = TextEditingController(text: '103');
+  final _fuelFullCtrl  = TextEditingController(text: '33');
+
+  final _cool40Ctrl   = TextEditingController(text: '287');
+  final _cool80Ctrl   = TextEditingController(text: '69');
+  final _cool110Ctrl  = TextEditingController(text: '30');
+
+  final _oil0Ctrl     = TextEditingController(text: '10');
+  final _oil25Ctrl    = TextEditingController(text: '95');
+  final _oil50Ctrl    = TextEditingController(text: '180');
+
   double _nightBrightness = 20;
   double _ppr = 2.0;
+
+  Widget _ohmField(TextEditingController ctrl, String label) {
+return TextField(
+      controller: ctrl,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        border: const OutlineInputBorder(),
+      ),
+    );
+  }
+
+  Widget _customCurveCard({
+    required String title,
+    required List ctrls,
+    required List labels,
+    required VoidCallback onSave,
+  }) {
+    return Card(
+      color: const Color(0xFF1A1E1C),
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFFD4A359),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: _ohmField(ctrls[0], labels[0])),
+                const SizedBox(width: 8),
+                Expanded(child: _ohmField(ctrls[1], labels[1])),
+                const SizedBox(width: 8),
+                Expanded(child: _ohmField(ctrls[2], labels[2])),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: onSave,
+                child: const Text('UPLOAD 3-POINT CURVE TO GAUGE'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return Watch((context) {
       final activeIdx = ble.telemetry.value.activeProfileIdx;
-
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('Vehicle Sender Profile', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text(
+            'Vehicle Sender Profile',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
           const SizedBox(height: 8),
-          DropdownButtonFormField<int>(
+          DropdownButtonFormField(
             value: activeIdx < senderProfileNames.length ? activeIdx : 0,
             decoration: const InputDecoration(border: OutlineInputBorder()),
             items: List.generate(
               senderProfileNames.length,
-              (i) => DropdownMenuItem(value: i, child: Text(senderProfileNames[i])),
+              (i) => DropdownMenuItem(
+                value: i,
+                child: Text(senderProfileNames[i]),
+              ),
             ),
-onChanged: (idx) {
+            onChanged: (idx) {
               if (idx != null) ble.sendCommand('SET_PROFILE:$idx');
             },
           ),
+          if (activeIdx == 6) ...[
+            _customCurveCard(
+              title: 'Custom Fuel Sender Ohms (0% / 50% / 100%)',
+              ctrls: [_fuelEmptyCtrl, _fuelMidCtrl, _fuelFullCtrl],
+              labels: ['Empty Ω', 'Half Ω', 'Full Ω'],
+              onSave: () {
+                final o1 = double.tryParse(_fuelEmptyCtrl.text) ?? 240;
+                final o2 = double.tryParse(_fuelMidCtrl.text) ?? 103;
+                final o3 = double.tryParse(_fuelFullCtrl.text) ?? 33;
+                ble.sendCommand('SET_CUSTOM_CURVE:FUEL:$o1,0,$o2,50,$o3,100');
+              },
+            ),
+            _customCurveCard(
+              title: 'Custom Coolant Sender Ohms (40°C / 80°C / 110°C)',
+              ctrls: [_cool40Ctrl, _cool80Ctrl, _cool110Ctrl],
+              labels: ['40°C Ω', '80°C Ω', '110°C Ω'],
+              onSave: () {
+                final o1 = double.tryParse(_cool40Ctrl.text) ?? 287;
+                final o2 = double.tryParse(_cool80Ctrl.text) ?? 69;
+                final o3 = double.tryParse(_cool110Ctrl.text) ?? 30;
+                ble.sendCommand(
+                  'SET_CUSTOM_CURVE:COOLANT:$o1,40,$o2,80,$o3,110',
+                );
+              },
+            ),
+            _customCurveCard(
+              title: 'Custom Oil Pressure Ohms (0 / 2.5 / 5.0 Bar)',
+              ctrls: [_oil0Ctrl, _oil25Ctrl, _oil50Ctrl],
+              labels: ['0 Bar Ω', '2.5 Bar Ω', '5.0 Bar Ω'],
+              onSave: () {
+                final o1 = double.tryParse(_oil0Ctrl.text) ?? 10;
+                final o2 = double.tryParse(_oil25Ctrl.text) ?? 95;
+                final o3 = double.tryParse(_oil50Ctrl.text) ?? 180;
+                ble.sendCommand('SET_CUSTOM_CURVE:OIL:$o1,0,$o2,2.5,$o3,5.0');
+              },
+            ),
+          ],
           const SizedBox(height: 20),
           Text(
             'RPM Pulses Per Rev: ${_ppr.toStringAsFixed(1)} (2.0 = 4-Cyl Petrol)',

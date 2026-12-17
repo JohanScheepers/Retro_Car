@@ -6,6 +6,12 @@
 #include "config.h"
 #include "sender_profiles.h"
 
+VehicleSenderProfile g_custom_profile = {
+    "Custom (3-Point)",
+    {{240.0f, 0.0f}, {103.0f, 50.0f}, {33.0f, 100.0f}},
+    {{287.0f, 40.0f}, {69.0f, 80.0f}, {38.5f, 100.0f}, {22.7f, 120.0f}},
+    {{240.0f, 0.0f}, {103.0f, 2.5f}, {33.0f, 5.0f}}};
+
 #pragma pack(push, 1)
 struct OdoRecord
 {
@@ -67,8 +73,21 @@ public:
         g_config.service_interval_km = prefs.getUInt("srv_int", 10000);
         g_config.r_ref_ohms = prefs.getFloat("r_ref", 220.0f);
 
+        if (prefs.getBytesLength("cust_fuel") == sizeof(g_custom_profile.fuel))
+        {
+            prefs.getBytes("cust_fuel", g_custom_profile.fuel, sizeof(g_custom_profile.fuel));
+        }
+        if (prefs.getBytesLength("cust_cool") == sizeof(g_custom_profile.coolant))
+        {
+            prefs.getBytes("cust_cool", g_custom_profile.coolant, sizeof(g_custom_profile.coolant));
+        }
+        if (prefs.getBytesLength("cust_oil") == sizeof(g_custom_profile.oil))
+        {
+            prefs.getBytes("cust_oil", g_custom_profile.oil, sizeof(g_custom_profile.oil));
+        }
+
         uint8_t saved_prof = prefs.getUChar("profile", 0);
-        g_config.sender_profile_idx = (saved_prof < NUM_SENDER_PROFILES) ? saved_prof : 0;
+        g_config.sender_profile_idx = (saved_prof < TOTAL_PROFILES) ? saved_prof : 0;
         g_telemetry.active_profile_idx = g_config.sender_profile_idx;
 
         if (!fram.begin(I2C_ADDR_FRAM))
@@ -145,6 +164,14 @@ public:
         prefs.putFloat("r_ref", g_config.r_ref_ohms);
         g_telemetry.active_profile_idx = g_config.sender_profile_idx;
         saveNow();
+    }
+
+    void saveCustomCurvesToNVS()
+    {
+        prefs.putBytes("cust_fuel", g_custom_profile.fuel, sizeof(g_custom_profile.fuel));
+        prefs.putBytes("cust_cool", g_custom_profile.coolant, sizeof(g_custom_profile.coolant));
+        prefs.putBytes("cust_oil", g_custom_profile.oil, sizeof(g_custom_profile.oil));
+        saveConfigToNVS();
     }
 
     void resetServiceInterval()

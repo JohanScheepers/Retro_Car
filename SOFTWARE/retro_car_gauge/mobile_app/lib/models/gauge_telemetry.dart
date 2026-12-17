@@ -70,4 +70,5 @@ const List<String> senderProfileNames = [
   'VDO (10–180 Ω)',
   'Toyota / Nissan',
   'AutoMeter / SW (240–33 Ω)',
+  'Custom (3-Point Curve)',
 ];

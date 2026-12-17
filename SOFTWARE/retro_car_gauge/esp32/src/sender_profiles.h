@@ -11,7 +11,7 @@ struct VehicleSenderProfile
 {
     const char *name;
     CalPoint fuel[3];    // Empty (0%), Half (50%), Full (100%)
-    CalPoint coolant[4]; // 40C, 80C, 100C, 120C
+    CalPoint coolant[4]; // 40C, 80C, 100C, 120C (or 3-point custom)
     CalPoint oil[3];     // 0 Bar, 2.5 Bar, 5.0 Bar
 };
 
@@ -94,4 +94,8 @@ static const VehicleSenderProfile SENDER_PROFILES[] = {
         {{287.0f, 40.0f}, {69.0f, 80.0f}, {38.5f, 100.0f}, {22.7f, 120.0f}},
         {{240.0f, 0.0f}, {103.0f, 2.5f}, {33.0f, 5.0f}}}};
 
-constexpr uint8_t NUM_SENDER_PROFILES = sizeof(SENDER_PROFILES) / sizeof(SENDER_PROFILES[0]);
+constexpr uint8_t NUM_BUILTIN_PROFILES = sizeof(SENDER_PROFILES) / sizeof(SENDER_PROFILES[0]);
+constexpr uint8_t CUSTOM_PROFILE_IDX = NUM_BUILTIN_PROFILES; // Index 6 = Custom User Curve
+constexpr uint8_t TOTAL_PROFILES = NUM_BUILTIN_PROFILES + 1;
+
+extern VehicleSenderProfile g_custom_profile;

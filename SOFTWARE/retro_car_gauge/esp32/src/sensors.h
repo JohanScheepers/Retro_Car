@@ -35,7 +35,7 @@ private:
             .lctrl_mode = PCNT_MODE_KEEP,
             .hctrl_mode = PCNT_MODE_KEEP,
             .pos_mode = PCNT_COUNT_DIS,
-            .neg_mode = PCNT_COUNT_INC, // Count falling edges from optocoupler
+            .neg_mode = PCNT_COUNT_INC,
             .counter_h_lim = 32767,
             .counter_l_lim = 0,
             .unit = PCNT_UNIT_0,
@@ -49,21 +49,23 @@ private:
         pcnt_counter_resume(PCNT_UNIT_0);
     }
 
-    // Converts voltage divider midpoint reading into sender resistance (Ohms)
-    // Circuit: 3.3V -> R_ref -> ADC_Pin -> Sender -> GND
     float voltsToOhms(float volts)
     {
         const float v_supply = 3.30f;
         if (volts <= 0.002f)
-            return 0.0f; // Short to ground (0 Ohm)
+            return 0.0f;
         if (volts >= (v_supply - 0.02f))
-            return 9999.0f; // Open circuit / disconnected sender
+            return 9999.0f;
         return g_config.r_ref_ohms * (volts / (v_supply - volts));
     }
 
     const VehicleSenderProfile &activeProfile()
     {
-        uint8_t idx = (g_config.sender_profile_idx < NUM_SENDER_PROFILES)
+        if (g_config.sender_profile_idx == CUSTOM_PROFILE_IDX)
+        {
+            return g_custom_profile;
+        }
+        uint8_t idx = (g_config.sender_profile_idx < NUM_BUILTIN_PROFILES)
                           ? g_config.sender_profile_idx
                           : 0;
         return SENDER_PROFILES[idx];
@@ -73,7 +75,7 @@ public:
     void begin()
     {
         ads.begin(I2C_ADDR_ADS1115);
-        ads.setGain(GAIN_ONE); // +/- 4.096V range
+        ads.setGain(GAIN_ONE);
         pcfEngine.begin();
         pcfLights.begin();
         setupPCNT();
@@ -164,8 +166,9 @@ public:
         float ohms_fuel = voltsToOhms(v2);
 
         const VehicleSenderProfile &prof = activeProfile();
+        uint8_t coolant_pts = (g_config.sender_profile_idx == CUSTOM_PROFILE_IDX) ? 3 : 4;
 
-        float raw_coolant = constrain(interpolateCurve(ohms_coolant, prof.coolant, 4), -20.0f, 150.0f);
+        float raw_coolant = constrain(interpolateCurve(ohms_coolant, prof.coolant, coolant_pts), -20.0f, 150.0f);
         float raw_oil = constrain(interpolateCurve(ohms_oil, prof.oil, 3), 0.0f, 10.0f);
         float raw_fuel = constrain(interpolateCurve(ohms_fuel, prof.fuel, 3), 0.0f, 100.0f);
 

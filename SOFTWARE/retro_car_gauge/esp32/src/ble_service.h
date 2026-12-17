@@ -13,15 +13,43 @@ private:
     NimBLECharacteristic *pConfigChar = nullptr;
     OdometerStorage *odoRef = nullptr;
 
+    const char *getActiveProfileName(uint8_t idx)
+    {
+        if (idx == CUSTOM_PROFILE_IDX)
+            return g_custom_profile.name;
+        if (idx < NUM_BUILTIN_PROFILES)
+            return SENDER_PROFILES[idx].name;
+        return SENDER_PROFILES[0].name;
+    }
+
     void applyProfileIndex(uint8_t idx)
     {
-        if (idx >= NUM_SENDER_PROFILES)
+        if (idx >= TOTAL_PROFILES)
             return;
         g_config.sender_profile_idx = idx;
         g_telemetry.active_profile_idx = idx;
         if (odoRef)
             odoRef->saveConfigToNVS();
-        Serial.printf("[BLE] Switched sender profile to [%u]: %s\n", idx, SENDER_PROFILES[idx].name);
+        Serial.printf("[BLE] Switched sender profile to [%u]: %s\n", idx, getActiveProfileName(idx));
+    }
+
+    bool parse3PointCurve(const String &payload, CalPoint *target)
+    {
+        float vals[6];
+        int start = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            int comma = payload.indexOf(',', start);
+            if (comma < 0 && i < 5)
+                return false;
+            String token = (comma < 0) ? payload.substring(start) : payload.substring(start, comma);
+            vals[i] = token.toFloat();
+            start = comma + 1;
+        }
+        target[0] = {vals[0], vals[1]};
+        target[1] = {vals[2], vals[3]};
+        target[2] = {vals[4], vals[5]};
+        return true;
     }
 
 public:
@@ -58,17 +86,16 @@ public:
         }
     }
 
-    // Allows mobile app to read current active profile & config parameters
     void onRead(NimBLECharacteristic *pCharacteristic) override
     {
         if (pCharacteristic != pConfigChar)
             return;
         uint8_t idx = g_config.sender_profile_idx;
-        char buf[160];
+        char buf[192];
         snprintf(buf, sizeof(buf),
                  "{\"profile_idx\":%u,\"profile_name\":\"%s\",\"ppr\":%.2f,\"r_ref\":%.1f,\"night_bl\":%u,\"srv_int\":%lu,\"mph\":%d}",
                  idx,
-                 SENDER_PROFILES[idx].name,
+                 getActiveProfileName(idx),
                  g_config.pulses_per_rev,
                  g_config.r_ref_ohms,
                  g_config.night_brightness,
@@ -77,7 +104,6 @@ public:
         pConfigChar->setValue((uint8_t *)buf, strlen(buf));
     }
 
-    // Handle configuration writes from the Flutter mobile app
     void onWrite(NimBLECharacteristic *pCharacteristic) override
     {
         std::string rx = pCharacteristic->getValue();
@@ -133,16 +159,14 @@ public:
         }
         else if (cmd.startsWith("SET_PROFILE:"))
         {
-            // Switch by numeric index: 0=Land Rover, 1=Chev, 2=Ford/Jeep, 3=VDO, 4=Toyota, 5=AutoMeter
             int idx = cmd.substring(12).toInt();
-            if (idx >= 0 && idx < NUM_SENDER_PROFILES)
+            if (idx >= 0 && idx < TOTAL_PROFILES)
             {
                 applyProfileIndex((uint8_t)idx);
             }
         }
         else if (cmd.startsWith("SET_PROFILE_NAME:"))
         {
-            // Switch by brand keyword (case-insensitive)
             String name = cmd.substring(17);
             name.toUpperCase();
             if (name.indexOf("LAND") >= 0 || name.indexOf("SMITHS") >= 0)
@@ -157,6 +181,35 @@ public:
                 applyProfileIndex(4);
             else if (name.indexOf("AUTO") >= 0 || name.indexOf("SW") >= 0)
                 applyProfileIndex(5);
+            else if (name.indexOf("CUSTOM") >= 0)
+                applyProfileIndex(CUSTOM_PROFILE_IDX);
+        }
+        else if (cmd.startsWith("SET_CUSTOM_CURVE:"))
+        {
+            // Format: SET_CUSTOM_CURVE:FUEL:240,0,103,50,33,100
+            String body = cmd.substring(17);
+            int sep = body.indexOf(':');
+            if (sep > 0)
+            {
+                String sensor = body.substring(0, sep);
+                String data = body.substring(sep + 1);
+                bool ok = false;
+
+                if (sensor == "FUEL")
+                    ok = parse3PointCurve(data, g_custom_profile.fuel);
+                else if (sensor == "COOLANT")
+                    ok = parse3PointCurve(data, g_custom_profile.coolant);
+                else if (sensor == "OIL")
+                    ok = parse3PointCurve(data, g_custom_profile.oil);
+
+                if (ok)
+                {
+                    g_config.sender_profile_idx = CUSTOM_PROFILE_IDX;
+                    g_telemetry.active_profile_idx = CUSTOM_PROFILE_IDX;
+                    odoRef->saveCustomCurvesToNVS();
+                    Serial.printf("[BLE] Saved custom 3-point curve for %s\n", sensor.c_str());
+                }
+            }
         }
     }
 };
