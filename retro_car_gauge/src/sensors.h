@@ -7,6 +7,7 @@
 #include <driver/pcnt.h>
 #include "config.h"
 #include "odometer_fram.h"
+#include "sender_profiles.h"
 
 class SensorManager
 {
@@ -48,24 +49,24 @@ private:
         pcnt_counter_resume(PCNT_UNIT_0);
     }
 
-    // Example VDO-style resistance mapping (customize via BLE config)
-    float mapCoolantTemp(float volts)
+    // Converts voltage divider midpoint reading into sender resistance (Ohms)
+    // Circuit: 3.3V -> R_ref -> ADC_Pin -> Sender -> GND
+    float voltsToOhms(float volts)
     {
-        // Placeholder linear map; replace with Steinhart-Hart / lookup table for your sender
-        float temp = 120.0f - (volts * 35.0f);
-        return constrain(temp, -20.0f, 150.0f);
+        const float v_supply = 3.30f;
+        if (volts <= 0.002f)
+            return 0.0f; // Short to ground (0 Ohm)
+        if (volts >= (v_supply - 0.02f))
+            return 9999.0f; // Open circuit / disconnected sender
+        return g_config.r_ref_ohms * (volts / (v_supply - volts));
     }
 
-    float mapOilPressure(float volts)
+    const VehicleSenderProfile &activeProfile()
     {
-        float bar = volts * 3.2f; // Adjust to sender resistance curve
-        return constrain(bar, 0.0f, 10.0f);
-    }
-
-    float mapFuelPercent(float volts)
-    {
-        float pct = (volts / 2.2f) * 100.0f; // Adjust to Empty/Full divider voltages
-        return constrain(pct, 0.0f, 100.0f);
+        uint8_t idx = (g_config.sender_profile_idx < NUM_SENDER_PROFILES)
+                          ? g_config.sender_profile_idx
+                          : 0;
+        return SENDER_PROFILES[idx];
     }
 
 public:
@@ -93,14 +94,13 @@ public:
         uint32_t now = millis();
         uint32_t dt = now - last_rpm_ms;
         if (dt >= 100)
-        { // Update every 100ms
+        {
             int16_t pulses = 0;
             pcnt_get_counter_value(PCNT_UNIT_0, &pulses);
             pcnt_counter_clear(PCNT_UNIT_0);
 
             float pps = (pulses * 1000.0f) / (float)dt;
             float raw_rpm = (pps * 60.0f) / g_config.pulses_per_rev;
-            // Light EMA smoothing on RPM needle
             g_telemetry.rpm = (uint16_t)(0.7f * g_telemetry.rpm + 0.3f * raw_rpm);
             last_rpm_ms = now;
         }
@@ -117,13 +117,10 @@ public:
             g_telemetry.status_flags |= FLAG_GPS_FIX;
             double kmh = gps.speed.kmph();
 
-            // Clamp stationary GPS drift below 2.5 km/h
             if (kmh < 2.5)
                 kmh = 0.0;
-
             g_telemetry.speed_kmh_x10 = (uint16_t)(kmh * 10.0);
 
-            // Integrate distance (meters)
             if (kmh > 0.0 && dt_ms < 2000)
             {
                 static double sub_meter_acc = 0.0;
@@ -143,7 +140,6 @@ public:
             g_telemetry.status_flags &= ~FLAG_GPS_FIX;
         }
 
-        // Update Service Remaining & Due Flag
         int32_t current_km = g_telemetry.total_odo_m / 1000;
         g_telemetry.service_rem_km = (int32_t)g_config.next_service_km - current_km;
         if (g_telemetry.service_rem_km <= 0)
@@ -158,18 +154,28 @@ public:
 
     void updateAnalogSensors()
     {
-        float v0 = ads.computeVolts(ads.readADC_SingleEnded(0));
-        float v1 = ads.computeVolts(ads.readADC_SingleEnded(1));
-        float v2 = ads.computeVolts(ads.readADC_SingleEnded(2));
-        float v3 = ads.computeVolts(ads.readADC_SingleEnded(3));
+        float v0 = ads.computeVolts(ads.readADC_SingleEnded(0)); // Coolant Temp
+        float v1 = ads.computeVolts(ads.readADC_SingleEnded(1)); // Oil Pressure
+        float v2 = ads.computeVolts(ads.readADC_SingleEnded(2)); // Fuel Level
+        float v3 = ads.computeVolts(ads.readADC_SingleEnded(3)); // Battery Voltage
 
-        coolant_ema = 0.90f * coolant_ema + 0.10f * mapCoolantTemp(v0);
-        oil_ema = 0.85f * oil_ema + 0.15f * mapOilPressure(v1);
-        fuel_ema = 0.98f * fuel_ema + 0.02f * mapFuelPercent(v2); // Heavy slosh damping
+        float ohms_coolant = voltsToOhms(v0);
+        float ohms_oil = voltsToOhms(v1);
+        float ohms_fuel = voltsToOhms(v2);
+
+        const VehicleSenderProfile &prof = activeProfile();
+
+        float raw_coolant = constrain(interpolateCurve(ohms_coolant, prof.coolant, 4), -20.0f, 150.0f);
+        float raw_oil = constrain(interpolateCurve(ohms_oil, prof.oil, 3), 0.0f, 10.0f);
+        float raw_fuel = constrain(interpolateCurve(ohms_fuel, prof.fuel, 3), 0.0f, 100.0f);
+
+        coolant_ema = 0.90f * coolant_ema + 0.10f * raw_coolant;
+        oil_ema = 0.85f * oil_ema + 0.15f * raw_oil;
+        fuel_ema = 0.98f * fuel_ema + 0.02f * raw_fuel; // Heavy tank slosh damping
 
         g_telemetry.coolant_temp_c_x10 = (int16_t)(coolant_ema * 10.0f);
         g_telemetry.oil_pressure_bar_x10 = (uint16_t)(oil_ema * 10.0f);
-        g_telemetry.fuel_pct = (uint8_t)fuel_ema;
+        g_telemetry.fuel_pct = (uint8_t)(fuel_ema + 0.5f);
 
         // A3 Voltage Divider: 47k / 10k -> Ratio = 5.7
         g_telemetry.battery_mv = (uint16_t)(v3 * 5.7f * 1000.0f);
@@ -177,8 +183,8 @@ public:
 
     void updateDigitalIO()
     {
-        uint8_t eng = pcfEngine.read8(); // Active LOW (0 = active)
-        uint8_t lgt = pcfLights.read8(); // Active LOW (0 = active)
+        uint8_t eng = pcfEngine.read8();
+        uint8_t lgt = pcfLights.read8();
 
         // 1. Headlight Day/Night Sense (P0) with 250ms debounce
         bool raw_night = !(eng & (1 << 0));
@@ -242,7 +248,6 @@ public:
         if (!(lgt & (1 << 7)))
             light_mask |= FLAG_TRAILER_C2;
 
-        // Clear old light bits and apply fresh state
         const uint16_t ALL_LIGHTS = FLAG_LIGHT_PARK | FLAG_LIGHT_TAIL | FLAG_LIGHT_DIM |
                                     FLAG_LIGHT_BRIGHT | FLAG_LIGHT_LEFT | FLAG_LIGHT_RIGHT |
                                     FLAG_LIGHT_BRAKE | FLAG_TRAILER_C2;

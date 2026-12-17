@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <esp_rom_crc.h>
 #include "config.h"
+#include "sender_profiles.h"
 
 #pragma pack(push, 1)
 struct OdoRecord
@@ -58,13 +59,17 @@ public:
 
     bool begin()
     {
-        // Load settings from NVS
         prefs.begin("retrogauge", false);
         g_config.pulses_per_rev = prefs.getFloat("ppr", 2.0f);
         g_config.night_brightness = prefs.getUChar("night_bl", 20);
         g_config.day_brightness = prefs.getUChar("day_bl", 100);
         g_config.use_mph = prefs.getBool("mph", false);
         g_config.service_interval_km = prefs.getUInt("srv_int", 10000);
+        g_config.r_ref_ohms = prefs.getFloat("r_ref", 220.0f);
+
+        uint8_t saved_prof = prefs.getUChar("profile", 0);
+        g_config.sender_profile_idx = (saved_prof < NUM_SENDER_PROFILES) ? saved_prof : 0;
+        g_telemetry.active_profile_idx = g_config.sender_profile_idx;
 
         if (!fram.begin(I2C_ADDR_FRAM))
         {
@@ -94,7 +99,6 @@ public:
         }
         else
         {
-            Serial.println("[FRAM] Initializing fresh odometer slots.");
             g_telemetry.total_odo_m = 0;
             g_telemetry.trip_a_m = 0;
             trip_b_m = 0;
@@ -117,7 +121,6 @@ public:
         rec.next_service_km = g_config.next_service_km;
         rec.crc32 = calcCRC(rec);
 
-        // Alternate slots for atomic power-loss safety
         uint16_t targetAddr = (current_seq % 2 == 0) ? SLOT_A_ADDR : SLOT_B_ADDR;
         writeSlot(targetAddr, rec);
         last_saved_odo_m = g_telemetry.total_odo_m;
@@ -125,7 +128,6 @@ public:
 
     void checkPeriodicSave()
     {
-        // Save every 100 meters driven
         if ((g_telemetry.total_odo_m - last_saved_odo_m) >= 100)
         {
             saveNow();
@@ -139,7 +141,10 @@ public:
         prefs.putUChar("day_bl", g_config.day_brightness);
         prefs.putBool("mph", g_config.use_mph);
         prefs.putUInt("srv_int", g_config.service_interval_km);
-        saveNow(); // Also commits next_service_km to FRAM
+        prefs.putUChar("profile", g_config.sender_profile_idx);
+        prefs.putFloat("r_ref", g_config.r_ref_ohms);
+        g_telemetry.active_profile_idx = g_config.sender_profile_idx;
+        saveNow();
     }
 
     void resetServiceInterval()

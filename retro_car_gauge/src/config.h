@@ -47,6 +47,7 @@ struct TelemetryPacket
     uint32_t trip_a_m;             // Trip A in meters
     int32_t service_rem_km;        // Km remaining until next service
     uint16_t status_flags;         // Bitmask of lights, warnings & day/night mode
+    uint8_t active_profile_idx;    // Currently selected SENDER_PROFILES index (0..5)
 };
 #pragma pack(pop)
 
@@ -77,6 +78,8 @@ struct GaugeConfig
     bool use_mph = false;                 // false = km/h, true = mph
     uint32_t service_interval_km = 10000; // Default 10,000 km service interval
     uint32_t next_service_km = 10000;     // Odometer target for next service
+    uint8_t sender_profile_idx = 0;       // 0=Land Rover, 1=Chev, 2=Ford/Jeep, 3=VDO, 4=Toyota, 5=AutoMeter
+    float r_ref_ohms = 220.0f;            // Divider reference resistor value in Ohms
 };
 
 extern TelemetryPacket g_telemetry;
