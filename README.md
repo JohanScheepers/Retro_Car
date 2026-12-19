@@ -17,7 +17,7 @@ A modern, high-refresh-rate digital instrument cluster housed in a classic round
 * **Telemetry & Features:**
   * **Engine & Fluid Gauges:** RPM, Coolant Temp, Oil Pressure, Fuel Level, Battery Voltage.
   * **Critical Warnings:** Fail-safe Metal Radiator Coolant Level Float Switch & Low Oil Pressure Switch.
-  * **Speed & Distance:** `10Hz` GPS Speedometer, Trip A/B, ~~and CRC32-protected Non-Volatile Odometer.~~
+  * **Speed & Distance:** `10Hz` GPS Speedometer, Trip A/B, and CRC32-protected Non-Volatile Odometer.
   * **Lighting & Trailer Telltales:** Park, Tail, Dim (Low Beam), Bright (High Beam), Left/Right Indicators, Brake Lights, and Trailer Flasher Load Detection (`C2`).
   * **Power & Visibility:** Automatic Headlight Day/Night Theme + PWM Backlight Dimming, and `< 150 µA` Deep Sleep with GPS Backup Mode when parked.
   * **Connectivity & Diagnostics:** Two-way **BLE** phone interface for live gauges, settings, service interval resets, and a solo **Walk-Around Lamp & Trailer Diagnostic Mode**.
@@ -99,7 +99,7 @@ When `IGN+` drops to `0V` for >`3 seconds`:
 
 ## 4. Non-Volatile Odometer & Service Intervals
 
-* **Wear-Leveled Dual-Slot Storage:** Odometer saved to I2C FRAM (`0x50`) every `100 meters` driven and on `IGN+` off across ~~two redundant slots (`Slot A` / `Slot B`) protected by `CRC32`.~~
+* **Wear-Leveled Dual-Slot Storage:** Odometer saved to I2C FRAM (`0x50`) every `100 meters` driven and on `IGN+` off across two redundant slots (`Slot A` / `Slot B`) protected by `CRC32`.
 * **Service Intervals:** Configurable intervals (e.g., **Oil Service** every `10,000 km`, **Major Service** every `50,000 km`) stored in NVS; displays amber wrench `< 500 km` before due and red **SERVICE DUE** banner at `0 km`.
 
 ---
