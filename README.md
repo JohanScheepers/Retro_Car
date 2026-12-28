@@ -129,3 +129,13 @@ When `IGN+` drops to `0V` for >`3 seconds`:
 * **Framework:** `ESP-IDF v5.x` / `Arduino-ESP32 v3.x` (PlatformIO).
 * **Core 0 (PRO_CPU):** 10Hz UART NMEA GPS parser, ADS1115 EMA filtering, dual PCF8574 polling & debouncing (headlight + coolant slosh timer + lighting telltales), PCNT RPM calculation, FRAM/NVS persistence, and BLE GATT server.
 * **Core 1 (APP_CPU):** Dedicated LVGL UI rendering loop (30–60 FPS smooth needle interpolation) and GT911 touch handling.
+
+
+
+⚠️ Legal, Safety & Roadworthy Disclaimer
+
+• Intended Use: This project (hardware designs, firmware, and software) is provided for educational, DIY, off-road, and track/custom build purposes.
+• Roadworthiness & Homologation: Vehicle instrumentation laws vary by region (such as the National Road Traffic Act / SANS 10047 in South Africa, DOT in the US, MOT in the UK, and ADR in Australia). Because GPS-based speedometers lose satellite lock in tunnels, underground parking, and indoor testing stations, this unit should not be relied upon as the sole primary speedometer on public roads unless permitted by your local vehicle authority or paired with a mechanical/wheel-speed sensor fallback.
+• Odometer Tampering Laws: Altering or resetting vehicle odometer readings to misrepresent actual mileage is illegal in most jurisdictions. The configurable odometer setpoint feature is intended strictly for matching a replacement cluster to a vehicle's documented mileage or for fresh custom builds.
+• Installation & Electrical Safety: Automotive electrical systems carry risks of short circuits, fire, and component damage. All wiring must be properly fused, insulated, and installed so that it does not obstruct the driver's line of sight or interfere with vehicle controls.
+• Limitation of Liability: This project is provided "AS IS", without warranty of any kind. The authors and contributors accept no responsibility or liability for roadworthy failures, traffic violations, vehicle damage, or personal injury resulting from the construction, installation, or use of this system.
