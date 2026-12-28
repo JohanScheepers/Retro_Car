@@ -85,7 +85,7 @@ void setup()
 
     // 6. Initialize LVGL, ST7701 480x480 Round RGB LCD, GT911 Touch & 1.5s Bulb Check
     lv_init();
-    gaugeUI.begin();
+    gaugeUI.begin(&odoStorage);
 
     // 7. Pin real-time Sensor, GPS, FRAM, Sleep & BLE loop to Core 0
     xTaskCreatePinnedToCore(

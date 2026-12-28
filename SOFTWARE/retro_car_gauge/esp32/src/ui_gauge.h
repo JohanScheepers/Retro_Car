@@ -5,6 +5,8 @@
 #include <Arduino_GFX_Library.h>
 #include <TAMC_GT911.h>
 #include "config.h"
+#include "odometer_fram.h"
+#include "gauge_ui.h"
 
 // ============================================================================
 // WAVESHARE ESP32-S3-TOUCH-LCD-2.8C INTERNAL DISPLAY & TOUCH PINS
@@ -55,84 +57,69 @@ static Arduino_RGB_Display *gfx = new Arduino_RGB_Display(
 
 static TAMC_GT911 touch(PIN_I2C_SDA, PIN_I2C_SCL, TP_INT_PIN, -1, SCREEN_WIDTH, SCREEN_HEIGHT);
 
-// LVGL Draw Buffer in 8MB Octal PSRAM
-static lv_disp_draw_buf_t draw_buf;
-static lv_color_t *buf1 = nullptr;
-static lv_color_t *buf2 = nullptr;
+// LVGL 9.6.0 Draw Buffers in 8MB Octal PSRAM
+static uint8_t *buf1 = nullptr;
+static uint8_t *buf2 = nullptr;
 
-// LVGL Flush & Touch Callbacks
-static void lvgl_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p)
+// LVGL 9.6.0 Tick, Flush & Touch Callbacks
+static uint32_t lvgl_tick_cb(void)
 {
-    uint32_t w = (area->x2 - area->x1 + 1);
-    uint32_t h = (area->y2 - area->y1 + 1);
-#if (LV_COLOR_16_SWAP != 0)
-    gfx->draw16bitBeRGBBitmap(area->x1, area->y1, (uint16_t *)&color_p->full, w, h);
-#else
-    gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)&color_p->full, w, h);
-#endif
-    lv_disp_flush_ready(disp);
+    return (uint32_t)millis();
 }
 
-static void lvgl_touch_read(lv_indev_drv_t *indev_driver, lv_indev_data_t *data)
+static void lvgl_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    uint32_t w = lv_area_get_width(area);
+    uint32_t h = lv_area_get_height(area);
+    gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)px_map, w, h);
+    lv_display_flush_ready(disp);
+}
+
+static void lvgl_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
     touch.read();
     if (touch.isTouched)
     {
-        data->state = LV_INDEV_STATE_PR;
+        data->state = LV_INDEV_STATE_PRESSED;
         data->point.x = touch.points[0].x;
         data->point.y = touch.points[0].y;
     }
     else
     {
-        data->state = LV_INDEV_STATE_REL;
+        data->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
 // ============================================================================
-// RETRO GAUGE UI CONTROLLER CLASS
+// RETRO GAUGE HARDWARE + UI CONTROLLER CLASS
 // ============================================================================
 class RetroGaugeUI
 {
 private:
-    uint8_t exio_state = 0xFF; // Default all high (Buzzer off, CS high, RST high)
-    bool current_night_mode = false;
-    bool bulb_check_active = true;
-    uint32_t boot_ms = 0;
-    uint8_t ticker_page = 0; // 0=Odo, 1=TripA, 2=Service, 3=Volts/Temp/Oil
+    uint8_t exio_state = 0xFF;
+    bool last_night_mode = false;
+    OdometerStorage *odoRef = nullptr;
+    PureGaugeUI pure_ui;
 
-    // LVGL Widgets
-    lv_obj_t *scr = nullptr;
-    lv_obj_t *meter = nullptr;
-    lv_meter_scale_t *scale_speed = nullptr;
-    lv_meter_indicator_t *needle_speed = nullptr;
-    lv_meter_indicator_t *arc_rpm = nullptr;
+    static RetroGaugeUI *s_instance;
 
-    lv_obj_t *lbl_speed_num = nullptr;
-    lv_obj_t *lbl_speed_unit = nullptr;
-    lv_obj_t *lbl_rpm_text = nullptr;
-    lv_obj_t *lbl_ticker = nullptr;
-    lv_obj_t *bar_fuel = nullptr;
-    lv_obj_t *alert_banner = nullptr;
-    lv_obj_t *lbl_alert = nullptr;
+    static void onUiStyleChanged(uint8_t new_style_idx, bool use_mph, bool /*night_override*/)
+    {
+        g_config.gauge_style_idx = new_style_idx;
+        g_telemetry.active_gauge_idx = new_style_idx;
+        g_config.use_mph = use_mph;
+        if (s_instance && s_instance->odoRef)
+        {
+            s_instance->odoRef->saveConfigToNVS();
+        }
+    }
 
-    // Telltale Labels/Badges
-    lv_obj_t *tt_left = nullptr;
-    lv_obj_t *tt_right = nullptr;
-    lv_obj_t *tt_park = nullptr;
-    lv_obj_t *tt_dim = nullptr;
-    lv_obj_t *tt_bright = nullptr;
-    lv_obj_t *tt_tail = nullptr;
-    lv_obj_t *tt_brake = nullptr;
-    lv_obj_t *tt_trailer = nullptr;
-    lv_obj_t *tt_coolant = nullptr;
-    lv_obj_t *tt_oil = nullptr;
-
-    // Internal TCA9554 Helper (0x20)
     void writeInternalExio(uint8_t val)
     {
         exio_state = val;
         Wire.beginTransmission(I2C_ADDR_INTERNAL_IO);
-        Wire.write(0x01); // Output Port register
+        Wire.write(0x01);
         Wire.write(exio_state);
         Wire.endTransmission();
     }
@@ -140,322 +127,135 @@ private:
     void initInternalExio()
     {
         Wire.beginTransmission(I2C_ADDR_INTERNAL_IO);
-        Wire.write(0x03); // Configuration register (0 = Output)
-        Wire.write(0x00); // All 8 pins as outputs
+        Wire.write(0x03);
+        Wire.write(0x00);
         Wire.endTransmission();
 
-        // Hardware Reset sequence for ST7701 LCD & GT911 Touch, keep CS LOW for 3-wire SPI init
-        writeInternalExio(EXIO_LCD_CS); // RST LOW
+        writeInternalExio(EXIO_LCD_CS);
         delay(20);
-        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST | EXIO_LCD_CS); // RST HIGH
+        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST | EXIO_LCD_CS);
         delay(50);
-        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST); // Pull LCD_CS LOW for SPI init
+        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST);
     }
 
     void setBacklightPercent(uint8_t pct)
     {
         uint32_t duty = map(constrain(pct, 0, 100), 0, 100, 0, 255);
-        ledcWrite(0, duty); // LEDC Channel 0
-    }
-
-    lv_obj_t *createTelltale(lv_obj_t *parent, const char *txt, int x_ofs, int y_ofs)
-    {
-        lv_obj_t *lbl = lv_label_create(parent);
-        lv_label_set_text(lbl, txt);
-        lv_obj_align(lbl, LV_ALIGN_CENTER, x_ofs, y_ofs);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(lbl, lv_color_hex(0x333333), 0);
-        return lbl;
-    }
-
-    void setTelltaleState(lv_obj_t *obj, bool active, uint32_t active_hex, bool is_night)
-    {
-        if (active)
-        {
-            lv_obj_set_style_text_color(obj, lv_color_hex(active_hex), 0);
-        }
-        else
-        {
-            lv_obj_set_style_text_color(obj, is_night ? lv_color_hex(0x222222) : lv_color_hex(0xCFCBC0), 0);
-        }
-    }
-
-    void applyTheme(bool night)
-    {
-        current_night_mode = night;
-        if (night)
-        {
-            // Night Mode: Matte black dial + warm vintage amber indices + dimmed PWM
-            lv_obj_set_style_bg_color(scr, lv_color_hex(0x080808), 0);
-            lv_obj_set_style_bg_color(meter, lv_color_hex(0x0D0D0D), 0);
-            lv_obj_set_style_border_color(meter, lv_color_hex(0xFF8C00), 0);
-            lv_obj_set_style_text_color(meter, lv_color_hex(0xFF9E1B), 0);
-            lv_obj_set_style_text_color(lbl_speed_num, lv_color_hex(0xFF9E1B), 0);
-            lv_obj_set_style_text_color(lbl_rpm_text, lv_color_hex(0xFF8C00), 0);
-            lv_obj_set_style_text_color(lbl_ticker, lv_color_hex(0xFFB84D), 0);
-            setBacklightPercent(g_config.night_brightness);
-        }
-        else
-        {
-            // Day Mode: Classic cream/off-white dial + charcoal numerals + 100% PWM
-            lv_obj_set_style_bg_color(scr, lv_color_hex(0xE8E4D9), 0);
-            lv_obj_set_style_bg_color(meter, lv_color_hex(0xF4F1EA), 0);
-            lv_obj_set_style_border_color(meter, lv_color_hex(0x2B2B2B), 0);
-            lv_obj_set_style_text_color(meter, lv_color_hex(0x1A1A1A), 0);
-            lv_obj_set_style_text_color(lbl_speed_num, lv_color_hex(0x1A1A1A), 0);
-            lv_obj_set_style_text_color(lbl_rpm_text, lv_color_hex(0x333333), 0);
-            lv_obj_set_style_text_color(lbl_ticker, lv_color_hex(0x1A1A1A), 0);
-            setBacklightPercent(g_config.day_brightness);
-        }
-    }
-
-    static void onScreenTap(lv_event_t *e)
-    {
-        RetroGaugeUI *ui = (RetroGaugeUI *)lv_event_get_user_data(e);
-        ui->ticker_page = (ui->ticker_page + 1) % 4;
+        ledcWrite(0, duty);
     }
 
 public:
     void setBuzzer(bool on)
     {
         if (on)
-            writeInternalExio(exio_state & ~EXIO_BUZZER); // Active low or high per transistor
+            writeInternalExio(exio_state & ~EXIO_BUZZER);
         else
             writeInternalExio(exio_state | EXIO_BUZZER);
     }
 
-    void begin()
+    void begin(OdometerStorage *storage = nullptr)
     {
-        // 1. Setup 20kHz Backlight PWM on GPIO 6
+        odoRef = storage;
+        s_instance = this;
+
         ledcSetup(0, 20000, 8);
         ledcAttachPin(LCD_BL_PIN, 0);
         setBacklightPercent(0);
 
-        // 2. Reset LCD & Touch via internal TCA9554 (0x20)
         initInternalExio();
 
-        // 3. Start ST7701 RGB Panel & Release SPI CS
         gfx->begin();
-        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST | EXIO_LCD_CS); // CS HIGH after init
+        writeInternalExio(EXIO_LCD_RST | EXIO_TP_RST | EXIO_LCD_CS);
         gfx->fillScreen(BLACK);
 
-        // 4. Start GT911 Touch Controller
         touch.begin();
         touch.setRotation(ROTATION_NORMAL);
 
-        // 5. Allocate Dual LVGL Framebuffers in 8MB PSRAM
-        size_t buf_size = SCREEN_WIDTH * 80 * sizeof(lv_color_t);
-        buf1 = (lv_color_t *)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
-        buf2 = (lv_color_t *)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
-        lv_disp_draw_buf_init(&draw_buf, buf1, buf2, SCREEN_WIDTH * 80);
+        lv_tick_set_cb(lvgl_tick_cb);
 
-        static lv_disp_drv_t disp_drv;
-        lv_disp_drv_init(&disp_drv);
-        disp_drv.hor_res = SCREEN_WIDTH;
-        disp_drv.ver_res = SCREEN_HEIGHT;
-        disp_drv.flush_cb = lvgl_disp_flush;
-        disp_drv.draw_buf = &draw_buf;
-        lv_disp_drv_register(&disp_drv);
+        size_t buf_size = SCREEN_WIDTH * 80 * sizeof(uint16_t);
+        buf1 = (uint8_t *)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
+        buf2 = (uint8_t *)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
 
-        static lv_indev_drv_t indev_drv;
-        lv_indev_drv_init(&indev_drv);
-        indev_drv.type = LV_INDEV_TYPE_POINTER;
-        indev_drv.read_cb = lvgl_touch_read;
-        lv_indev_drv_register(&indev_drv);
+        lv_display_t *disp = lv_display_create(SCREEN_WIDTH, SCREEN_HEIGHT);
+        lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+        lv_display_set_flush_cb(disp, lvgl_disp_flush);
+        lv_display_set_buffers(disp, buf1, buf2, buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
 
-        // 6. Build Round Analog Instrument Cluster UI
-        buildDialWidgets();
-        applyTheme(false);
-        setBacklightPercent(g_config.day_brightness);
-        boot_ms = millis();
+        lv_indev_t *indev = lv_indev_create();
+        lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(indev, lvgl_touch_read);
+
+        pure_ui.begin(g_config.gauge_style_idx, g_config.use_mph, millis(), onUiStyleChanged);
+        last_night_mode = pure_ui.isNightMode();
+        setBacklightPercent(last_night_mode ? g_config.night_brightness : g_config.day_brightness);
     }
 
-    void buildDialWidgets()
-    {
-        scr = lv_scr_act();
-        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_event_cb(scr, onScreenTap, LV_EVENT_SHORT_CLICKED, this);
-        // Outer Vintage Bezel & Analog Speedometer Meter (470x470)
-        meter = lv_meter_create(scr);
-        lv_obj_center(meter);
-        lv_obj_set_size(meter, 470, 470);
-        lv_obj_set_style_border_width(meter, 6, 0);
-        lv_obj_set_style_pad_all(meter, 14, 0);
-        // Speedometer Scale: 0 to 180 km/h across 240-degree sweep
-        scale_speed = lv_meter_add_scale(meter);
-        lv_meter_set_scale_ticks(meter, scale_speed, 37, 2, 12, lv_palette_main(LV_PALETTE_GREY));
-        lv_meter_set_scale_major_ticks(meter, scale_speed, 4, 4, 22, lv_color_hex(0xD9381E), 16);
-        lv_meter_set_scale_range(meter, scale_speed, 0, 180, 240, 150);
-        // Outer RPM Sweep Arc (0 - 7000 RPM mapped onto 0..180 scale)
-        arc_rpm = lv_meter_add_arc(meter, scale_speed, 10, lv_color_hex(0xD9381E), 0);
-        lv_meter_set_indicator_start_value(meter, arc_rpm, 0);
-        lv_meter_set_indicator_end_value(meter, arc_rpm, 0);
-        // Classic Red/Orange Speedometer Needle
-        needle_speed = lv_meter_add_needle_line(meter, scale_speed, 5, lv_color_hex(0xD9381E), -28);
-        // Center Digital Speed Readout
-        lbl_speed_num = lv_label_create(scr);
-        lv_label_set_text(lbl_speed_num, "0");
-        lv_obj_set_style_text_font(lbl_speed_num, &lv_font_montserrat_48, 0);
-        lv_obj_align(lbl_speed_num, LV_ALIGN_CENTER, 0, -22);
-        lbl_speed_unit = lv_label_create(scr);
-        lv_label_set_text(lbl_speed_unit, g_config.use_mph ? "MPH" : "KM/H");
-        lv_obj_set_style_text_font(lbl_speed_unit, &lv_font_montserrat_14, 0);
-        lv_obj_align(lbl_speed_unit, LV_ALIGN_CENTER, 0, 14);
-        // Digital Tachometer Readout
-        lbl_rpm_text = lv_label_create(scr);
-        lv_label_set_text(lbl_rpm_text, "0 RPM");
-        lv_obj_set_style_text_font(lbl_rpm_text, &lv_font_montserrat_18, 0);
-        lv_obj_align(lbl_rpm_text, LV_ALIGN_CENTER, 0, 44);
-        // Multi-Page Bottom Ticker (Odo / Trip A / Service / Engine Vitals)
-        lbl_ticker = lv_label_create(scr);
-        lv_label_set_text(lbl_ticker, "ODO 000000 km");
-        lv_obj_set_style_text_font(lbl_ticker, &lv_font_montserrat_18, 0);
-        lv_obj_align(lbl_ticker, LV_ALIGN_CENTER, 0, 82);
-        // Fuel Level Bar (Bottom Arc/Bar)
-        bar_fuel = lv_bar_create(scr);
-        lv_obj_set_size(bar_fuel, 130, 10);
-        lv_obj_align(bar_fuel, LV_ALIGN_CENTER, 0, 114);
-        lv_bar_set_range(bar_fuel, 0, 100);
-        lv_obj_set_style_bg_color(bar_fuel, lv_color_hex(0xD9381E), LV_PART_INDICATOR);
-        // Top Turn Signals & Trailer Telltale
-        tt_left = createTelltale(scr, "< L", -75, -105);
-        tt_trailer = createTelltale(scr, "1<->TRL", 0, -115);
-        tt_right = createTelltale(scr, "R >", 75, -105);
-        // Upper Lighting Telltales (Park, Dim, Bright, Tail, Brake)
-        tt_park = createTelltale(scr, "PRK", -88, -72);
-        tt_dim = createTelltale(scr, "DIM", -44, -78);
-        tt_bright = createTelltale(scr, "HI", 0, -80);
-        tt_tail = createTelltale(scr, "TAIL", 44, -78);
-        tt_brake = createTelltale(scr, "BRK", 88, -72);
-        // Critical Warning Telltales (Low Coolant & Low Oil)
-        tt_coolant = createTelltale(scr, "H2O!", -55, 142);
-        tt_oil = createTelltale(scr, "OIL!", 55, 142);
-        // High-Priority Low Coolant / Over-Temp Override Banner (Hidden until triggered)
-        alert_banner = lv_obj_create(scr);
-        lv_obj_set_size(alert_banner, 300, 46);
-        lv_obj_align(alert_banner, LV_ALIGN_CENTER, 0, 76);
-        lv_obj_set_style_bg_color(alert_banner, lv_color_hex(0xCC0000), 0);
-        lv_obj_set_style_border_width(alert_banner, 2, 0);
-        lv_obj_set_style_border_color(alert_banner, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_add_flag(alert_banner, LV_OBJ_FLAG_HIDDEN);
-        lbl_alert = lv_label_create(alert_banner);
-        lv_label_set_text(lbl_alert, "LOW COOLANT LEVEL!");
-        lv_obj_set_style_text_color(lbl_alert, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_text_font(lbl_alert, &lv_font_montserrat_18, 0);
-        lv_obj_center(lbl_alert);
-    }
-    // Call from Core 1 loop() alongside lv_timer_handler()
     void update()
     {
         uint32_t now = millis();
         uint16_t flags = g_telemetry.status_flags;
-        // 1. Check Day/Night Mode Switch
-        bool want_night = (flags & FLAG_NIGHT_MODE);
-        if (want_night != current_night_mode)
+
+        // Sync BLE-driven style or unit changes into PureGaugeUI
+        if (pure_ui.getStyleIndex() != g_config.gauge_style_idx)
         {
-            applyTheme(want_night);
+            pure_ui.setStyle(g_config.gauge_style_idx, false);
         }
-        // 2. 1.5-Second Key-On Self-Test ("Bulb Check")
-        if (bulb_check_active)
+        if (pure_ui.isMph() != g_config.use_mph)
         {
-            uint32_t elapsed = now - boot_ms;
-            if (elapsed < 1500)
-            {
-                // Sweep needles up (0..750ms) and back down (750..1500ms)
-                int sweep = (elapsed < 750)
-                                ? map(elapsed, 0, 750, 0, 180)
-                                : map(elapsed, 750, 1500, 180, 0);
-                lv_meter_set_indicator_value(meter, needle_speed, sweep);
-                lv_meter_set_indicator_end_value(meter, arc_rpm, sweep);
-                lv_bar_set_value(bar_fuel, map(sweep, 0, 180, 0, 100), LV_ANIM_OFF);
-                // Illuminate every telltale icon during bulb check
-                setTelltaleState(tt_left, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_right, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_trailer, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_park, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_dim, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_bright, true, 0x2979FF, current_night_mode);
-                setTelltaleState(tt_tail, true, 0x00E676, current_night_mode);
-                setTelltaleState(tt_brake, true, 0xFF1744, current_night_mode);
-                setTelltaleState(tt_coolant, true, 0xFF1744, current_night_mode);
-                setTelltaleState(tt_oil, true, 0xFF1744, current_night_mode);
-                return;
-            }
-            else
-            {
-                bulb_check_active = false;
-            }
+            pure_ui.setUseMph(g_config.use_mph);
         }
-        // 3. Live Speedometer & Tachometer Updates
-        float speed = g_telemetry.speed_kmh_x10 / 10.0f;
-        if (g_config.use_mph)
-            speed *= 0.621371f;
-        lv_meter_set_indicator_value(meter, needle_speed, constrain((int)speed, 0, 180));
-        lv_label_set_text_fmt(lbl_speed_num, "%d", (int)(speed + 0.5f));
-        lv_label_set_text(lbl_speed_unit, g_config.use_mph ? "MPH" : "KM/H");
-        // Map 0..7000 RPM onto the 0..180 outer arc
-        int rpm_arc_val = map(constrain(g_telemetry.rpm, 0, 7000), 0, 7000, 0, 180);
-        lv_meter_set_indicator_end_value(meter, arc_rpm, rpm_arc_val);
-        lv_label_set_text_fmt(lbl_rpm_text, "%u RPM", g_telemetry.rpm);
-        // 4. Fuel Bar
-        lv_bar_set_value(bar_fuel, g_telemetry.fuel_pct, LV_ANIM_ON);
-        // 5. Exterior & Trailer Telltale Icons
-        setTelltaleState(tt_left, (flags & FLAG_LIGHT_LEFT), 0x00E676, current_night_mode);
-        setTelltaleState(tt_right, (flags & FLAG_LIGHT_RIGHT), 0x00E676, current_night_mode);
-        setTelltaleState(tt_trailer, (flags & FLAG_TRAILER_C2), 0x00E676, current_night_mode);
-        setTelltaleState(tt_park, (flags & FLAG_LIGHT_PARK), 0x00E676, current_night_mode);
-        setTelltaleState(tt_dim, (flags & FLAG_LIGHT_DIM), 0x00E676, current_night_mode);
-        setTelltaleState(tt_bright, (flags & FLAG_LIGHT_BRIGHT), 0x2979FF, current_night_mode);
-        setTelltaleState(tt_tail, (flags & FLAG_LIGHT_TAIL), 0x00E676, current_night_mode);
-        setTelltaleState(tt_brake, (flags & FLAG_LIGHT_BRAKE), 0xFF1744, current_night_mode);
-        bool coolant_low = (flags & FLAG_COOLANT_LOW);
-        bool oil_low = (flags & FLAG_OIL_SW_LOW) && (g_telemetry.rpm > 500);
-        setTelltaleState(tt_coolant, coolant_low, 0xFF1744, current_night_mode);
-        setTelltaleState(tt_oil, oil_low, 0xFF1744, current_night_mode);
-        // 6. Critical Warning Override Banner & Buzzer Pulse
+
+        bool coolant_low = (flags & FLAG_COOLANT_LOW) != 0;
+        bool oil_low = ((flags & FLAG_OIL_SW_LOW) != 0) && (g_telemetry.rpm > 500);
+
+        GaugeTelemetryView view = {
+            g_telemetry.rpm,
+            g_telemetry.speed_kmh_x10,
+            g_telemetry.coolant_temp_c_x10,
+            g_telemetry.oil_pressure_bar_x10,
+            g_telemetry.fuel_pct,
+            g_telemetry.battery_mv,
+            g_telemetry.total_odo_m,
+            g_telemetry.trip_a_m,
+            g_telemetry.service_rem_km,
+            (flags & FLAG_NIGHT_MODE) != 0,
+            coolant_low,
+            oil_low,
+            (flags & FLAG_LIGHT_PARK) != 0,
+            (flags & FLAG_LIGHT_TAIL) != 0,
+            (flags & FLAG_LIGHT_DIM) != 0,
+            (flags & FLAG_LIGHT_BRIGHT) != 0,
+            (flags & FLAG_LIGHT_LEFT) != 0,
+            (flags & FLAG_LIGHT_RIGHT) != 0,
+            (flags & FLAG_LIGHT_BRAKE) != 0,
+            (flags & FLAG_TRAILER_C2) != 0,
+            g_config.use_mph
+        };
+
+        pure_ui.update(view, now);
+
+        // Update PWM backlight when day/night changes
+        if (pure_ui.isNightMode() != last_night_mode)
+        {
+            last_night_mode = pure_ui.isNightMode();
+            setBacklightPercent(last_night_mode ? g_config.night_brightness : g_config.day_brightness);
+        }
+
+        // Buzzer warning cadence
         if (coolant_low)
         {
-            lv_obj_clear_flag(alert_banner, LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text(lbl_alert, "LOW COOLANT LEVEL!");
-            // Pulse onboard buzzer 150ms every 3 seconds
             setBuzzer((now % 3000) < 150);
         }
         else if (oil_low)
         {
-            lv_obj_clear_flag(alert_banner, LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text(lbl_alert, "LOW OIL PRESSURE!");
             setBuzzer((now % 1500) < 150);
         }
         else
         {
-            lv_obj_add_flag(alert_banner, LV_OBJ_FLAG_HIDDEN);
             setBuzzer(false);
-        }
-        // 7. Bottom Multi-Page Digital Ticker
-        switch (ticker_page)
-        {
-        case 0: // Total Odometer
-            lv_label_set_text_fmt(lbl_ticker, "ODO %06lu km", g_telemetry.total_odo_m / 1000);
-            break;
-        case 1: // Trip A
-            lv_label_set_text_fmt(lbl_ticker, "TRIP A %.1f km", g_telemetry.trip_a_m / 1000.0f);
-            break;
-        case 2: // Service Countdown
-            if (g_telemetry.service_rem_km <= 0)
-            {
-                lv_label_set_text(lbl_ticker, "SERVICE DUE NOW!");
-            }
-            else
-            {
-                lv_label_set_text_fmt(lbl_ticker, "SRV IN %ld km", (long)g_telemetry.service_rem_km);
-            }
-            break;
-        case 3: // Engine Vitals (Coolant C, Oil Bar, Battery V)
-            lv_label_set_text_fmt(lbl_ticker, "%dC | %.1fb | %.1fV",
-                                  g_telemetry.coolant_temp_c_x10 / 10,
-                                  g_telemetry.oil_pressure_bar_x10 / 10.0f,
-                                  g_telemetry.battery_mv / 1000.0f);
-            break;
         }
     }
 };
+
+RetroGaugeUI *RetroGaugeUI::s_instance = nullptr;

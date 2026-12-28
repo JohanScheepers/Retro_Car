@@ -5,6 +5,7 @@
 #include <esp_rom_crc.h>
 #include "config.h"
 #include "sender_profiles.h"
+#include "gauge_styles.h"
 
 VehicleSenderProfile g_custom_profile = {
     "Custom (3-Point)",
@@ -90,6 +91,10 @@ public:
         g_config.sender_profile_idx = (saved_prof < TOTAL_PROFILES) ? saved_prof : 0;
         g_telemetry.active_profile_idx = g_config.sender_profile_idx;
 
+        uint8_t saved_gauge = prefs.getUChar("gauge_style", 0);
+        g_config.gauge_style_idx = (saved_gauge < GAUGE_STYLE_COUNT) ? saved_gauge : 0;
+        g_telemetry.active_gauge_idx = g_config.gauge_style_idx;
+
         if (!fram.begin(I2C_ADDR_FRAM))
         {
             Serial.println("[FRAM] ERROR: MB85RC256V not found at 0x50!");
@@ -161,8 +166,10 @@ public:
         prefs.putBool("mph", g_config.use_mph);
         prefs.putUInt("srv_int", g_config.service_interval_km);
         prefs.putUChar("profile", g_config.sender_profile_idx);
+        prefs.putUChar("gauge_style", g_config.gauge_style_idx);
         prefs.putFloat("r_ref", g_config.r_ref_ohms);
         g_telemetry.active_profile_idx = g_config.sender_profile_idx;
+        g_telemetry.active_gauge_idx = g_config.gauge_style_idx;
         saveNow();
     }
 

@@ -4,6 +4,7 @@
 #include "config.h"
 #include "odometer_fram.h"
 #include "sender_profiles.h"
+#include "gauge_styles.h"
 
 class GaugeBleService : public NimBLECharacteristicCallbacks
 {
@@ -31,6 +32,17 @@ private:
         if (odoRef)
             odoRef->saveConfigToNVS();
         Serial.printf("[BLE] Switched sender profile to [%u]: %s\n", idx, getActiveProfileName(idx));
+    }
+
+    void applyGaugeStyleIndex(uint8_t idx)
+    {
+        if (idx >= GAUGE_STYLE_COUNT)
+            return;
+        g_config.gauge_style_idx = idx;
+        g_telemetry.active_gauge_idx = idx;
+        if (odoRef)
+            odoRef->saveConfigToNVS();
+        Serial.printf("[BLE] Switched gauge style to [%u]: %s\n", idx, GAUGE_STYLES[idx].display_name);
     }
 
     bool parse3PointCurve(const String &payload, CalPoint *target)
@@ -91,11 +103,14 @@ public:
         if (pCharacteristic != pConfigChar)
             return;
         uint8_t idx = g_config.sender_profile_idx;
-        char buf[192];
+        uint8_t g_idx = (g_config.gauge_style_idx < GAUGE_STYLE_COUNT) ? g_config.gauge_style_idx : 0;
+        char buf[256];
         snprintf(buf, sizeof(buf),
-                 "{\"profile_idx\":%u,\"profile_name\":\"%s\",\"ppr\":%.2f,\"r_ref\":%.1f,\"night_bl\":%u,\"srv_int\":%lu,\"mph\":%d}",
+                 "{\"profile_idx\":%u,\"profile_name\":\"%s\",\"gauge_style\":%u,\"gauge_name\":\"%s\",\"ppr\":%.2f,\"r_ref\":%.1f,\"night_bl\":%u,\"srv_int\":%lu,\"mph\":%d}",
                  idx,
                  getActiveProfileName(idx),
+                 g_idx,
+                 GAUGE_STYLES[g_idx].id_name,
                  g_config.pulses_per_rev,
                  g_config.r_ref_ohms,
                  g_config.night_brightness,
@@ -183,6 +198,35 @@ public:
                 applyProfileIndex(5);
             else if (name.indexOf("CUSTOM") >= 0)
                 applyProfileIndex(CUSTOM_PROFILE_IDX);
+        }
+        else if (cmd.startsWith("SET_GAUGE_STYLE:"))
+        {
+            int idx = cmd.substring(16).toInt();
+            if (idx >= 0 && idx < GAUGE_STYLE_COUNT)
+            {
+                applyGaugeStyleIndex((uint8_t)idx);
+            }
+        }
+        else if (cmd.startsWith("SET_GAUGE_NAME:"))
+        {
+            String name = cmd.substring(15);
+            name.toUpperCase();
+            if (name.indexOf("SMITHS") >= 0 || name.indexOf("SERIES") >= 0)
+                applyGaugeStyleIndex(GAUGE_LAND_ROVER_SMITHS);
+            else if (name.indexOf("DEFENDER") >= 0)
+                applyGaugeStyleIndex(GAUGE_LAND_ROVER_DEFENDER);
+            else if (name.indexOf("RANGE") >= 0)
+                applyGaugeStyleIndex(GAUGE_RANGE_ROVER);
+            else if (name.indexOf("CHEV") >= 0 || name.indexOf("GM") >= 0)
+                applyGaugeStyleIndex(GAUGE_CHEVROLET_GM);
+            else if (name.indexOf("FORD") >= 0)
+                applyGaugeStyleIndex(GAUGE_FORD_CLASSIC);
+            else if (name.indexOf("TOYOTA") >= 0 || name.indexOf("HILUX") >= 0 || name.indexOf("LANDCRUISER") >= 0)
+                applyGaugeStyleIndex(GAUGE_TOYOTA_LANDCRUISER);
+            else if (name.indexOf("WILLYS") >= 0 || name.indexOf("JEEP") >= 0)
+                applyGaugeStyleIndex(GAUGE_WILLYS_JEEP);
+            else if (name.indexOf("GENERIC") >= 0 || name.indexOf("CUSTOM") >= 0 || name.indexOf("RETRO") >= 0 || name.indexOf("VDO") >= 0)
+                applyGaugeStyleIndex(GAUGE_GENERIC);
         }
         else if (cmd.startsWith("SET_CUSTOM_CURVE:"))
         {
