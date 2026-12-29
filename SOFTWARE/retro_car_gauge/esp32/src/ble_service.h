@@ -211,7 +211,9 @@ public:
         {
             String name = cmd.substring(15);
             name.toUpperCase();
-            if (name.indexOf("SMITHS") >= 0 || name.indexOf("SERIES") >= 0)
+            if (name.indexOf("SERIES_I") >= 0 || name.indexOf("SERIES1") >= 0 || name.indexOf("JAEGER") >= 0)
+                applyGaugeStyleIndex(GAUGE_LAND_ROVER_SERIES_I);
+            else if (name.indexOf("SMITHS") >= 0 || name.indexOf("SERIES") >= 0)
                 applyGaugeStyleIndex(GAUGE_LAND_ROVER_SMITHS);
             else if (name.indexOf("DEFENDER") >= 0)
                 applyGaugeStyleIndex(GAUGE_LAND_ROVER_DEFENDER);
