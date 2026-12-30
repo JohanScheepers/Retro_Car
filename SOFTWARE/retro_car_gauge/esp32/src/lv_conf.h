@@ -46,7 +46,7 @@
 #define LV_DRAW_BUF_ALIGN 4
 #define LV_DRAW_TRANSFORM_USE_MATRIX 0
 #define LV_DRAW_LAYER_SIMPLE_BUF_SIZE (24 * 1024)
-#define LV_DRAW_THREAD_STACK_SIZE (8 * 1024)
+#define LV_DRAW_THREAD_STACK_SIZE (32 * 1024)
 
 #define LV_USE_DRAW_SW 1
 #if LV_USE_DRAW_SW == 1
@@ -86,7 +86,7 @@
 #define LV_USE_PERF_MONITOR 0
 #define LV_USE_MEM_MONITOR 0
 #define LV_USE_FLOAT 1
-#define LV_USE_MATRIX 0
+#define LV_USE_MATRIX 1
 #define LV_USE_OBJ_ID 0
 #define LV_USE_OBJ_PROPERTY 0
 
@@ -125,6 +125,14 @@
 #define LV_TXT_BREAK_CHARS " ,.;:-_"
 #define LV_USE_BIDI 0
 #define LV_USE_ARABIC_PERSIAN_CHARS 0
+
+/*=================
+ *  SVG SETTINGS
+ *=================*/
+#define LV_USE_THORVG 1
+#define LV_USE_THORVG_INTERNAL 1
+#define LV_USE_SVG 1
+#define LV_USE_VECTOR_GRAPHIC 1
 
 /*==================
  *  WIDGET USAGE
