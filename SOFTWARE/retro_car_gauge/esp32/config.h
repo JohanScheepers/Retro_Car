@@ -45,6 +45,7 @@ struct TelemetryPacket
     uint16_t battery_mv;           // Battery voltage in mV
     uint32_t total_odo_m;          // Total Odometer in meters
     uint32_t trip_a_m;             // Trip A in meters
+    uint32_t trip_b_m;             // Trip B in meters
     int32_t service_rem_km;        // Km remaining until next service
     uint16_t status_flags;         // Bitmask of lights, warnings & day/night mode
     uint8_t active_profile_idx;    // Currently selected SENDER_PROFILES index (0..5)
